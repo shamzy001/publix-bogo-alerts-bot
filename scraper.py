@@ -141,7 +141,7 @@ def get_bogo_deals(store_id=DEFAULT_STORE_ID):
 
     try:
         WebDriverWait(driver, 40).until(
-            EC.presence_of_element_located((By.CSS_SELECTOR, "li[id^='bogo-']"))
+            EC.presence_of_element_located((By.CSS_SELECTOR, "div[data-qa-automation='p-card'][id^='bogo-']"))
         )
 
         seen = set()
@@ -150,7 +150,7 @@ def get_bogo_deals(store_id=DEFAULT_STORE_ID):
         results = []
 
         while True:
-            bogo_cards = driver.find_elements(By.CSS_SELECTOR, "li[id^='bogo-']")
+            bogo_cards = driver.find_elements(By.CSS_SELECTOR, "div[data-qa-automation='p-card'][id^='bogo-']")
             new_found = 0
 
             for card in bogo_cards:
@@ -165,12 +165,12 @@ def get_bogo_deals(store_id=DEFAULT_STORE_ID):
                 new_found += 1
 
                 try:
-                    offer = card.find_element(By.CSS_SELECTOR, ".p-savings-badge__text span").text.strip()
+                    offer = card.find_element(By.CSS_SELECTOR, "[class*='p-savings-badge__text'] span").text.strip()
                 except:
                     offer = ""
 
                 try:
-                    valid = card.find_element(By.CSS_SELECTOR, ".valid-dates").text.strip()
+                    valid = card.find_element(By.CSS_SELECTOR, "[class*='valid-dates']").text.strip()
                     valid = valid.replace("Valid ", "")
                 except:
                     valid = ""
