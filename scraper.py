@@ -11,6 +11,7 @@ from selenium.webdriver.support import expected_conditions as EC
 from webdriver_manager.chrome import ChromeDriverManager
 from pandas import DataFrame
 from dotenv import load_dotenv
+from memory_log import log_memory_after
 import os
 import json
 import time
@@ -106,6 +107,7 @@ def send_telegram(chat_id, message_text):
 # -----------------------------------------------------
 # SCRAPER
 # -----------------------------------------------------
+@log_memory_after
 def get_bogo_deals(store_id=DEFAULT_STORE_ID):
     options = Options()
     options.add_argument("--headless=new")
