@@ -783,18 +783,40 @@ async def weekly_scan(context: ContextTypes.DEFAULT_TYPE):
         store_id = user_data.get("store_id", DEFAULT_STORE_ID)
         store_groups[store_id].append((chat_id, user_data))
 
+    # One store or user failing shouldn't stop the others; problems are
+    # collected and sent to the admin at the end.
+    problems = []
     for store_id, user_list in store_groups.items():
         logger.info(f"Scraping store {store_id} for {len(user_list)} user(s)...")
-        df = await asyncio.to_thread(get_bogo_deals, store_id)
+        try:
+            df = await asyncio.to_thread(get_bogo_deals, store_id)
+        except Exception as e:
+            logger.exception(f"Scraping store {store_id} failed")
+            problems.append(f"Scraping store {store_id} failed ({type(e).__name__})")
+            continue
 
         for chat_id, user_data in user_list:
             name = user_data.get("name", "User")
             keywords = user_data.get("keywords", [])
             if not keywords:
                 continue
-            df_filtered = find_matching_deals(df, keywords)
-            await asyncio.to_thread(send_deals_to_user, chat_id, name, df_filtered)
+            try:
+                df_filtered = find_matching_deals(df, keywords)
+                sent_all = await asyncio.to_thread(send_deals_to_user, chat_id, name, df_filtered)
+            except Exception:
+                logger.exception(f"Sending deals to {name} failed")
+                sent_all = False
+            if not sent_all:
+                problems.append(f"Some deals for {name} were not sent")
 
+    if problems:
+        logger.warning(f"Weekly scan finished with {len(problems)} problem(s)")
+        if ADMIN_CHAT_ID:
+            from scraper import send_telegram
+            await asyncio.to_thread(
+                send_telegram, ADMIN_CHAT_ID,
+                "⚠️ Weekly scan problems:\n" + "\n".join(problems)
+            )
     logger.info("Weekly scan complete.")
 
 

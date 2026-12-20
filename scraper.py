@@ -98,10 +98,50 @@ def save_users(users):
 # -----------------------------------------------------
 # TELEGRAM
 # -----------------------------------------------------
+TELEGRAM_TIMEOUT = (10, 30)          # seconds to connect, seconds to wait for a reply
+TELEGRAM_RETRY_DELAYS = (2, 5, 15)   # pauses before the 2nd, 3rd and 4th attempt
+STOP_AFTER_FAILURES = 3              # stop a user's list after this many failures in a row
+
+
+def _redact(text):
+    # Request errors can include the URL, which contains the bot token
+    return str(text).replace(TELEGRAM_TOKEN, "<token>")
+
+
 def send_telegram(chat_id, message_text):
+    """Send one message. Retries network errors, rate limits and Telegram
+    server errors; never raises. Returns True if Telegram accepted it."""
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    response = requests.post(url, json={"chat_id": chat_id, "text": message_text})
-    return response.ok
+    attempts = len(TELEGRAM_RETRY_DELAYS) + 1
+    for attempt in range(1, attempts + 1):
+        wait = None
+        try:
+            response = requests.post(url, json={"chat_id": chat_id, "text": message_text},
+                                     timeout=TELEGRAM_TIMEOUT)
+        except requests.RequestException as e:
+            problem = _redact(e)
+        else:
+            if response.ok:
+                return True
+            problem = f"HTTP {response.status_code}: {_redact(response.text[:200])}"
+            if response.status_code == 429:  # too many messages: Telegram says how long to wait
+                try:
+                    wait = min(int(response.json()["parameters"]["retry_after"]), 60)
+                except (ValueError, KeyError, TypeError):
+                    pass
+            elif response.status_code < 500:
+                # e.g. the user blocked the bot: trying again won't help
+                logger.warning(f"Telegram rejected a message to {chat_id}: {problem}")
+                return False
+        if attempt == attempts:
+            break
+        if wait is None:
+            wait = TELEGRAM_RETRY_DELAYS[attempt - 1]
+        logger.warning(f"Telegram send to {chat_id} failed (attempt {attempt} of {attempts}), "
+                       f"retrying in {wait}s: {problem}")
+        time.sleep(wait)
+    logger.warning(f"Giving up on a Telegram message to {chat_id}: {problem}")
+    return False
 
 
 # -----------------------------------------------------
@@ -254,14 +294,29 @@ def find_matching_deals(df, keywords):
 # SEND DEALS TO A SINGLE USER
 # -----------------------------------------------------
 def send_deals_to_user(chat_id, name, df_filtered):
+    """Send the deals one message at a time. A message that fails is skipped;
+    after several failures in a row the rest are not attempted.
+    Returns True if every message was sent."""
     if df_filtered.empty:
-        send_telegram(chat_id, f"🛒 No matching Publix BOGO deals for you this week, {name}.")
-        return
+        return send_telegram(chat_id, f"🛒 No matching Publix BOGO deals for you this week, {name}.")
 
-    send_telegram(chat_id, f"🛒 Publix BOGO Deals for you this week, {name}!\n{'─' * 28}")
-    time.sleep(0.5)
+    header = f"🛒 Publix BOGO Deals for you this week, {name}!\n{'─' * 28}"
+    deals = [f"📦 {row['Product']}\n💰 {row['Deal']}\n📅 {row['Validity']}"
+             for _, row in df_filtered.iterrows()]
 
-    for _, row in df_filtered.iterrows():
-        msg = f"📦 {row['Product']}\n💰 {row['Deal']}\n📅 {row['Validity']}"
-        send_telegram(chat_id, msg)
-        time.sleep(1)
+    unsent = in_a_row = 0
+    for i, msg in enumerate([header] + deals):
+        if send_telegram(chat_id, msg):
+            in_a_row = 0
+        else:
+            unsent += 1
+            in_a_row += 1
+            if in_a_row >= STOP_AFTER_FAILURES:
+                unsent += len(deals) - i  # the ones after this won't be tried
+                logger.warning(f"Stopped sending deals to {name}: {in_a_row} failures in a row")
+                break
+        time.sleep(0.5 if i == 0 else 1)
+
+    if unsent:
+        logger.warning(f"{unsent} of {len(deals) + 1} messages to {name} were not sent")
+    return unsent == 0
